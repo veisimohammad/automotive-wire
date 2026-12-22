@@ -238,9 +238,17 @@ test("end-to-end web commerce: admin setup, auth, checkout, sandbox payment idem
     assert.equal(delAddrRes.status, 200);
 
     // 6. Checkout order with spoofed price — server MUST recalculate real total
+    const invalidQtyRes = await fetch(`${baseUrl}/api/orders`, {
+      method: "POST",
+      headers: { ...custAHeaders, "Idempotency-Key": "checkout-invalid-qty" },
+      body: JSON.stringify({ items: [{ variantId: product.variantId, quantity: 1.25 }] }),
+    });
+    assert.equal(invalidQtyRes.status, 400);
+    assert.equal((await invalidQtyRes.json()).error, "INVALID_QUANTITY");
+
     const orderRes = await (await fetch(`${baseUrl}/api/orders`, {
       method: "POST",
-      headers: custAHeaders,
+      headers: { ...custAHeaders, "Idempotency-Key": "checkout-web-test-0001" },
       body: JSON.stringify({
         items: [{ variantId: product.variantId, quantity: 3, unitPriceIrt: 1 }],
         shipping: {
@@ -256,6 +264,18 @@ test("end-to-end web commerce: admin setup, auth, checkout, sandbox payment idem
     assert.equal(orderRes.ok, true);
     assert.equal(orderRes.order.subtotalIrt, 360000);
     assert.equal(orderRes.order.totalIrt, 385000);
+
+    const retryOrderRes = await (await fetch(`${baseUrl}/api/orders`, {
+      method: "POST",
+      headers: { ...custAHeaders, "Idempotency-Key": "checkout-web-test-0001" },
+      body: JSON.stringify({
+        items: [{ variantId: product.variantId, quantity: 3 }],
+        shipping: {},
+      }),
+    })).json();
+    assert.equal(retryOrderRes.ok, true);
+    assert.equal(retryOrderRes.duplicate, true);
+    assert.equal(retryOrderRes.order.orderId, orderRes.order.orderId);
 
     // 7. Sandbox payment initiate (IRT -> IRR x10) + verify SUCCESS + duplicate replay
     const initPay = await (await fetch(`${baseUrl}/api/payments/sandbox/initiate`, {
