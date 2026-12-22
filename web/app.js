@@ -71,7 +71,77 @@
   }
 
   function persistCart() {
+    // Customer carts belong to the backend; localStorage is guest-only.
+    if (state.customer) return;
     localStorage.setItem("aw_guest_cart", JSON.stringify(state.guestCart));
+  }
+
+  function mapServerCartItem(item) {
+    return {
+      variantId: item.variantId,
+      sku: item.sku || "",
+      nameFa: item.productNameFa || "",
+      nameEn: item.productNameEn || "",
+      priceIrt: Number(item.unitPriceIrt || 0),
+      quantity: Number(item.quantity || 1),
+      moq: Number(item.moq || 1),
+      unitOfSale: item.unitOfSale || "METER",
+      image: item.image || null,
+    };
+  }
+
+  async function loadCustomerCart() {
+    if (!state.customer) return false;
+    const res = await api("/api/cart");
+    if (!res.data || !res.data.ok) return false;
+    state.guestCart = (res.data.items || []).map(mapServerCartItem);
+    return true;
+  }
+
+  async function syncGuestCartToCustomer() {
+    if (!state.customer || state.guestCart.length === 0) {
+      return loadCustomerCart();
+    }
+    const guestItems = state.guestCart.map((item) => ({ ...item }));
+    const currentRes = await api("/api/cart");
+    if (!currentRes.data || !currentRes.data.ok) return false;
+    const current = new Map((currentRes.data.items || []).map((item) => [item.variantId, Number(item.quantity || 0)]));
+    const failed = [];
+    for (const item of guestItems) {
+      const quantity = (current.get(item.variantId) || 0) + Number(item.quantity || 1);
+      const result = await api("/api/cart", {
+        method: "POST",
+        body: { variantId: item.variantId, quantity },
+      });
+      if (result.data && result.data.ok) current.set(item.variantId, quantity);
+      else failed.push(item);
+    }
+    const loaded = await loadCustomerCart();
+    if (loaded && failed.length === 0) {
+      state.guestCart = (currentRes.data.items || []).map(mapServerCartItem);
+      await loadCustomerCart();
+      localStorage.removeItem("aw_guest_cart");
+      return true;
+    }
+    if (loaded) {
+      const serverItems = state.guestCart;
+      const failedIds = new Set(failed.map((item) => item.variantId));
+      state.guestCart = serverItems.filter((item) => !failedIds.has(item.variantId)).concat(failed);
+      // Retain only failed guest lines so logout/retry cannot duplicate successful merges.
+      localStorage.setItem("aw_guest_cart", JSON.stringify(failed));
+    }
+    return false;
+  }
+
+  async function saveCartQuantity(variantId, quantity) {
+    if (!state.customer) return { ok: false, error: "NOT_SIGNED_IN" };
+    const res = await api("/api/cart", { method: "POST", body: { variantId, quantity } });
+    return res.data || { ok: false, error: "CART_UPDATE_FAILED" };
+  }
+
+  async function removeCustomerCartItem(variantId) {
+    const res = await api("/api/cart/" + encodeURIComponent(variantId), { method: "DELETE" });
+    return !!(res.data && res.data.ok);
   }
 
   function persistDraft() {
@@ -128,6 +198,7 @@
     if (data && data.ok) {
       state.customer = data.customer;
       state.csrfToken = data.csrfToken;
+      await syncGuestCartToCustomer();
       await Promise.all([loadAccountData()]);
     } else {
       state.customer = null;
@@ -211,6 +282,11 @@
         <nav class="nav-strip" aria-label="Main navigation">
           ${navItems.map(([key, label]) => `<button class="nav-btn ${state.page === key ? "active" : ""}" data-nav="${key}">${label}</button>`).join("")}
         </nav>
+        <div class="category-quickbar" aria-label="Quick product categories">
+          <span class="quickbar-label">${state.lang === "FA" ? "دسته‌بندی‌ها" : "Categories"}</span>
+          ${state.categories.slice(0, 8).map((c) => `<button type="button" data-cat="${esc(c.id)}">${esc(state.lang === "FA" ? c.nameFa : c.nameEn)}</button>`).join("")}
+          <button type="button" class="quickbar-all" data-nav="catalog">${state.lang === "FA" ? "همه دسته‌ها" : "All categories"} ←</button>
+        </div>
       </div>`;
 
     document.getElementById("lang-toggle").onclick = () => {
@@ -309,57 +385,87 @@
 
   function renderHome() {
     const s = t();
+    const fa = state.lang === "FA";
+    const categoryTiles = state.categories.slice(0, 10);
     return `
-      <div class="container">
-        <section class="hero">
-          <div class="hero-content">
-            <span class="eyebrow">${esc(s.heroEyebrow)}</span>
-            <h1>${esc(s.heroTitle)}</h1>
-            <p>${esc(s.heroSubtitle)}</p>
-            <div class="hero-actions">
+      <div class="container storefront-home">
+        <section class="storefront-hero">
+          <div class="storefront-hero-copy">
+            <span class="storefront-kicker">${fa ? "مرجع تخصصی تأمین برق خودرو" : "Automotive Electrical Supply"}</span>
+            <h1>${fa ? "سیم و کابل خودرو؛ انتخاب دقیق، تأمین مطمئن" : "Automotive Wires & Cables, Sourced with Precision"}</h1>
+            <p>${fa ? "جستجو و بررسی تخصصی سیم، کابل، سیم فیوز و دسته‌سیم خودرو؛ برای خرید تکی و تأمین عمده." : "Explore automotive wires, cables, fusible link wires and harnesses for retail and wholesale purchasing."}</p>
+            <div class="storefront-hero-actions">
               <button class="btn btn-cyan" data-nav="catalog">${esc(s.browseCatalog)}</button>
               <button class="btn btn-ghost-light" data-nav="rfq">${esc(s.requestQuote)}</button>
             </div>
+            <div class="storefront-hero-note">${fa ? "قیمت‌گذاری و موجودی محصولات پس از ثبت اطلاعات واقعی در کاتالوگ نمایش داده می‌شود." : "Prices and stock appear once verified product data is added to the catalog."}</div>
           </div>
-          <div class="hero-media">
-            <img src="/assets/images/hero-wire.jpg" alt="${esc(s.heroTitle)}" />
+          <div class="storefront-hero-visual">
+            <img src="/assets/images/hero-wire.jpg" alt="${fa ? "سیم و کابل خودرو" : "Automotive wire and cable"}" />
+            <div class="storefront-visual-label">${fa ? "تأمین سیم و کابل خودرو" : "Automotive Wire & Cable Supply"}</div>
           </div>
         </section>
 
-        <div class="section-head">
-          <h2>${esc(s.categoriesTitle)}</h2>
-        </div>
-        <div class="grid-4">
-          ${state.categories.map((c) => `
-            <div class="cat-card" data-cat="${esc(c.id)}">
-              <img src="${esc(c.image)}" alt="${esc(state.lang === "FA" ? c.nameFa : c.nameEn)}" loading="lazy" />
-              <div class="cat-card-body">
+        <section class="service-ribbon" aria-label="Store capabilities">
+          <article><span class="service-icon">01</span><div><strong>${fa ? "جستجوی فنی" : "Technical Search"}</strong><small>${fa ? "بر اساس نام، SKU و MPN" : "By name, SKU and MPN"}</small></div></article>
+          <article><span class="service-icon">02</span><div><strong>${fa ? "خرید تکی و عمده" : "Retail & Wholesale"}</strong><small>${fa ? "ثبت درخواست تأمین و پیش‌فاکتور" : "Supply and quotation requests"}</small></div></article>
+          <article><span class="service-icon">03</span><div><strong>${fa ? "اطلاعات فنی شفاف" : "Clear Specifications"}</strong><small>${fa ? "بدون مشخصات یا موجودی ساختگی" : "No fabricated specs or stock"}</small></div></article>
+          <article><span class="service-icon">04</span><div><strong>${fa ? "پرداخت کنترل‌شده" : "Controlled Checkout"}</strong><small>${fa ? "محاسبه قیمت در سمت سرور" : "Server-side price validation"}</small></div></article>
+        </section>
+
+        <section class="storefront-section">
+          <div class="storefront-section-head">
+            <div><span class="storefront-overline">${fa ? "دسته‌بندی محصولات" : "PRODUCT CATEGORIES"}</span><h2>${esc(s.categoriesTitle)}</h2></div>
+            <button class="btn btn-outline btn-sm" data-nav="catalog">${esc(s.navCatalog)} ←</button>
+          </div>
+          <div class="storefront-category-grid">
+            ${categoryTiles.map((c, i) => `
+              <button class="storefront-category" type="button" data-cat="${esc(c.id)}">
+                <span class="category-index">${String(i+1).padStart(2,"0")}</span>
+                <span class="category-thumb"><img src="${esc(c.image || "/assets/images/hero-wire.jpg")}" alt="" loading="lazy" /></span>
+                <span class="category-name">${esc(fa ? c.nameFa : c.nameEn)}</span>
                 ${c.fusibleLinkCategory ? `<span class="pill pill-warning">${esc(s.fusibleBadge)}</span>` : ""}
-                <div class="cat-card-title">${esc(state.lang === "FA" ? c.nameFa : c.nameEn)}</div>
-              </div>
-            </div>
-          `).join("")}
-        </div>
+                <span class="category-arrow">←</span>
+              </button>`).join("")}
+          </div>
+        </section>
 
-        <div class="section-head">
-          <h2>${esc(s.featuredTitle)}</h2>
-          <button class="btn btn-outline btn-sm" data-nav="catalog">${esc(s.browseCatalog)}</button>
-        </div>
-        ${state.products.length === 0
-          ? `<div class="empty-state">
-              <h3>${esc(s.emptyCatalogTitle)}</h3>
-              <p>${esc(s.emptyCatalogBody)}</p>
-            </div>`
-          : `<div class="grid-4">${state.products.slice(0, 8).map(productCardHtml).join("")}</div>`}
+        <section class="wholesale-panel">
+          <div class="wholesale-mark">B2B</div>
+          <div class="wholesale-copy">
+            <span class="storefront-overline">${fa ? "برای فروشگاه‌ها و مجموعه‌های تأمین" : "FOR BUSINESSES & PROCUREMENT"}</span>
+            <h2>${fa ? "خرید عمده یا کالای موردنیازتان را استعلام کنید" : "Request a bulk quote or source a specific item"}</h2>
+            <p>${fa ? "مشخصات فنی، کد قطعه و مقدار موردنیاز را ارسال کنید تا درخواست شما در مسیر بررسی و پیش‌فاکتور قرار بگیرد." : "Share the part code, technical details and required quantity to submit a procurement quotation request."}</p>
+          </div>
+          <button class="btn btn-cyan" data-nav="rfq">${esc(s.requestQuote)}</button>
+        </section>
 
-        <div class="section-head"><h2>${esc(s.standardsTitle)}</h2></div>
-        <div class="grid-4">
-          ${s.standards.map(([title, desc]) => `
-            <div class="card">
-              <div style="font-weight:800;color:var(--navy);margin-bottom:6px;">${esc(title)}</div>
-              <div style="font-size:0.88rem;color:var(--muted);">${esc(desc)}</div>
-            </div>`).join("")}
-        </div>
+        <section class="storefront-section">
+          <div class="storefront-section-head">
+            <div><span class="storefront-overline">${fa ? "راهنمای انتخاب" : "BUYING GUIDE"}</span><h2>${fa ? "پیش از انتخاب سیم و کابل به چه نکاتی توجه کنیم؟" : "What to check before selecting a wire or cable"}</h2></div>
+          </div>
+          <div class="guide-grid">
+            <article class="guide-card"><span>01</span><h3>${fa ? "کاربرد و محل نصب" : "Application & installation"}</h3><p>${fa ? "نوع خودرو، مدار مصرف‌کننده و شرایط محیط نصب را مشخص کنید." : "Identify the vehicle, circuit application and installation environment."}</p></article>
+            <article class="guide-card"><span>02</span><h3>${fa ? "سطح مقطع و ساختار" : "Cross-section & construction"}</h3><p>${fa ? "سطح مقطع، جنس هادی و ساختار کابل را از دیتاشیت سازنده بررسی کنید." : "Check conductor area, material and cable construction against manufacturer data."}</p></article>
+            <article class="guide-card"><span>03</span><h3>${fa ? "استاندارد و دمای کاری" : "Standard & temperature"}</h3><p>${fa ? "استاندارد مرجع و محدوده دمای کاری باید با کاربرد واقعی سازگار باشد." : "Confirm the applicable standard and operating-temperature range."}</p></article>
+            <article class="guide-card"><span>04</span><h3>${fa ? "سیم فیوز را جدا بررسی کنید" : "Treat fusible link separately"}</h3><p>${fa ? "سیم فیوز (Fusible Link) قطعه‌ای تخصصی است و نباید با سیم معمولی یکسان در نظر گرفته شود." : "Fusible link wire is a dedicated component and must not be treated as ordinary wire."}</p></article>
+          </div>
+        </section>
+
+        <section class="storefront-section">
+          <div class="storefront-section-head">
+            <div><span class="storefront-overline">${fa ? "موجودی فروشگاه" : "STORE INVENTORY"}</span><h2>${esc(s.featuredTitle)}</h2></div>
+            <button class="btn btn-outline btn-sm" data-nav="catalog">${esc(s.browseCatalog)}</button>
+          </div>
+          ${state.products.length === 0
+            ? `<div class="empty-state inventory-empty"><h3>${esc(s.emptyCatalogTitle)}</h3><p>${esc(s.emptyCatalogBody)}</p><button class="btn btn-outline" data-nav="rfq">${esc(s.requestQuote)}</button></div>`
+            : `<div class="grid-4">${state.products.slice(0, 8).map(productCardHtml).join("")}</div>`}
+        </section>
+
+        <section class="engineering-strip">
+          <div><span class="storefront-overline">${fa ? "تعهد اطلاعاتی آکو پورت" : "ACO PORT DATA PRINCIPLES"}</span><h2>${esc(s.standardsTitle)}</h2></div>
+          <div class="engineering-points">${s.standards.map(([title, desc]) => `<article><strong>${esc(title)}</strong><p>${esc(desc)}</p></article>`).join("")}</div>
+        </section>
       </div>`;
   }
 
@@ -764,6 +870,7 @@
         state.customer = res.data.customer;
         state.csrfToken = res.data.csrfToken;
         root.innerHTML = "";
+        await syncGuestCartToCustomer();
         await loadAccountData();
         showToast(`${s.accountTitle}: ${state.customer.firstName}`);
         if (state.pendingAuthReturnToCheckout) {
@@ -982,13 +1089,22 @@
       };
     });
     document.querySelectorAll("[data-add-cart]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const p = state.products.find((x) => x.id === btn.getAttribute("data-add-cart"));
         if (!p) return;
-        const ex = state.guestCart.find((i) => i.variantId === p.variantId);
-        if (ex) ex.quantity += 1;
-        else state.guestCart.push({ variantId: p.variantId, sku: p.sku, nameFa: p.nameFa, nameEn: p.nameEn, priceIrt: p.priceIrt, quantity: p.moq || 1 });
-        persistCart();
+        const variantId = p.variantId;
+        if (!variantId) { showToast(state.lang === "FA" ? "شناسه تنوع محصول معتبر نیست." : "Product variant is unavailable."); return; }
+        const ex = state.guestCart.find((i) => i.variantId === variantId);
+        const quantity = ex ? Number(ex.quantity || 0) + 1 : Number(p.moq || 1);
+        if (state.customer) {
+          const result = await saveCartQuantity(variantId, quantity);
+          if (!result.ok) { showToast(result.error || "Cart update failed"); return; }
+          await loadCustomerCart();
+        } else {
+          if (ex) ex.quantity = quantity;
+          else state.guestCart.push({ variantId, sku: p.sku, nameFa: p.nameFa, nameEn: p.nameEn, priceIrt: p.priceIrt, quantity, moq: p.moq || 1 });
+          persistCart();
+        }
         showToast(p.nameFa);
         render();
       };
@@ -1010,15 +1126,32 @@
       el.oninput = () => { state.draftCheckout[el.getAttribute("data-k")] = el.value; persistDraft(); };
     });
     document.querySelectorAll("[data-qty-id]").forEach((el) => {
-      el.onchange = () => {
-        const item = state.guestCart.find((i) => i.variantId === el.getAttribute("data-qty-id"));
-        if (item) { item.quantity = Math.max(1, Number(el.value || 1)); persistCart(); render(); }
+      el.onchange = async () => {
+        const variantId = el.getAttribute("data-qty-id");
+        const item = state.guestCart.find((i) => i.variantId === variantId);
+        if (!item) return;
+        const quantity = Math.max(Number(item.moq || 1), Number(el.value || item.moq || 1));
+        if (state.customer) {
+          const result = await saveCartQuantity(variantId, quantity);
+          if (!result.ok) { showToast(result.error || "Cart update failed"); render(); return; }
+          await loadCustomerCart();
+        } else {
+          item.quantity = quantity;
+          persistCart();
+        }
+        render();
       };
     });
     document.querySelectorAll("[data-remove-cart]").forEach((el) => {
-      el.onclick = () => {
-        state.guestCart = state.guestCart.filter((i) => i.variantId !== el.getAttribute("data-remove-cart"));
-        persistCart();
+      el.onclick = async () => {
+        const variantId = el.getAttribute("data-remove-cart");
+        if (state.customer) {
+          if (!(await removeCustomerCartItem(variantId))) { showToast("Cart removal failed"); return; }
+          await loadCustomerCart();
+        } else {
+          state.guestCart = state.guestCart.filter((i) => i.variantId !== variantId);
+          persistCart();
+        }
         render();
       };
     });
@@ -1044,7 +1177,9 @@
     const lo = document.getElementById("btn-logout");
     if (lo) lo.onclick = async () => {
       await api("/api/auth/logout", { method: "POST" });
-      state.customer = null; state.csrfToken = null; state.orders = []; state.addresses = [];
+      state.customer = null; state.csrfToken = null; state.orders = []; state.addresses = []; state.payments = []; state.adminOverview = null;
+      // Never show the previous customer's server cart after logout.
+      state.guestCart = JSON.parse(localStorage.getItem("aw_guest_cart") || "[]");
       render();
     };
 

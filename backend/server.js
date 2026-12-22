@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { CustomerAuthService, ORDER_STATUSES } = require("./authService");
 const { createWebStoreState } = require("./storeData");
+const { createPersistentState } = require("./persistence");
 
 /**
  * Full-stack standalone Node.js server serving BOTH:
@@ -123,13 +124,55 @@ function hasForbiddenSecretKey(obj) {
   return Object.keys(obj).some((k) => forbidden.has(k));
 }
 
-function createAppServer(service = new CustomerAuthService(), storeState = createWebStoreState()) {
+function createAppServer(service = new CustomerAuthService(), storeState = createWebStoreState(), persistence = null) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
     const method = (req.method || "GET").toUpperCase();
     const cookies = parseCookies(req.headers.cookie);
     const sessionCtx = service.validateSession(cookies.aw_session);
     const ipKey = req.socket.remoteAddress || "local";
+
+    // Durably commit state-changing API requests before sending a success response.
+    // If the snapshot cannot be committed, fail the request rather than acknowledging lost data.
+    if (persistence && !["GET", "HEAD", "OPTIONS"].includes(method) && url.pathname.startsWith("/api/")) {
+      let persistenceError = null;
+      let persistenceAttempted = false;
+      const originalWriteHead = res.writeHead.bind(res);
+      const originalEnd = res.end.bind(res);
+
+      res.writeHead = (statusCode, statusMessageOrHeaders, headers) => {
+        if (!persistenceAttempted) {
+          persistenceAttempted = true;
+          try {
+            persistence.save();
+          } catch (error) {
+            persistenceError = error;
+            console.error("PERSISTENCE_WRITE_FAILED:", error.message);
+          }
+        }
+        if (persistenceError) {
+          statusCode = 500;
+          if (typeof statusMessageOrHeaders === "string") {
+            headers = { ...(headers || {}), "Content-Type": "application/json; charset=utf-8" };
+          } else {
+            statusMessageOrHeaders = {
+              ...(statusMessageOrHeaders || {}),
+              "Content-Type": "application/json; charset=utf-8",
+            };
+          }
+        }
+        return originalWriteHead(statusCode, statusMessageOrHeaders, headers);
+      };
+
+      res.end = (chunk, encoding, callback) => {
+        if (persistenceError) {
+          chunk = JSON.stringify({ ok: false, error: "PERSISTENCE_WRITE_FAILED" });
+          if (typeof encoding === "function") callback = encoding;
+          encoding = "utf8";
+        }
+        return originalEnd(chunk, encoding, callback);
+      };
+    }
 
     try {
       // ---------- Static Website Routes ----------
@@ -254,6 +297,78 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
         return sendJson(res, result.status, result);
       }
 
+      // ---------- Customer Cart (server-authoritative pricing and stock) ----------
+      if (method === "GET" && url.pathname === "/api/cart") {
+        const items = storeState.carts[customer.customerId] || [];
+        return sendJson(res, 200, { ok: true, items });
+      }
+
+      if (method === "POST" && url.pathname === "/api/cart") {
+        const body = await readJson(req);
+        const variantId = String(body.variantId || "").trim();
+        const quantity = Number(body.quantity);
+        if (!variantId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000) {
+          return sendJson(res, 400, { ok: false, error: "INVALID_CART_ITEM" });
+        }
+        const product = storeState.products.find((p) => p.variantId === variantId && !p.archived);
+        const variant = service.store.catalogVariants.get(variantId);
+        if (!product || !variant) return sendJson(res, 404, { ok: false, error: "VARIANT_NOT_FOUND" });
+        const moq = Math.max(1, Number(variant.moq || product.moq || 1));
+        const stock = Math.max(0, Number(variant.stock || 0));
+        if (quantity < moq) return sendJson(res, 400, { ok: false, error: "MINIMUM_ORDER_QUANTITY", moq });
+        if (quantity > stock) return sendJson(res, 409, { ok: false, error: "INSUFFICIENT_STOCK", available: stock });
+        const list = storeState.carts[customer.customerId] || (storeState.carts[customer.customerId] = []);
+        const item = {
+          variantId,
+          productId: product.id,
+          productNameFa: product.nameFa,
+          productNameEn: product.nameEn,
+          sku: variant.sku || product.sku,
+          mpn: product.mpn || null,
+          unitOfSale: variant.unitOfSale || product.unitOfSale || "METER",
+          quantity,
+          unitPriceIrt: Number(variant.priceIrt),
+          moq,
+          image: product.image || product.imageUrl || null,
+          updatedAt: Date.now(),
+        };
+        const index = list.findIndex((entry) => entry.variantId === variantId);
+        if (index >= 0) list[index] = item;
+        else list.push({ ...item, createdAt: Date.now() });
+        return sendJson(res, 200, { ok: true, item, items: list });
+      }
+
+      if (method === "DELETE" && url.pathname.startsWith("/api/cart/")) {
+        const variantId = decodeURIComponent(url.pathname.slice("/api/cart/".length));
+        const list = storeState.carts[customer.customerId] || [];
+        storeState.carts[customer.customerId] = list.filter((entry) => entry.variantId !== variantId);
+        return sendJson(res, 200, { ok: true, items: storeState.carts[customer.customerId] });
+      }
+
+      // ---------- Customer Wishlist ----------
+      if (method === "GET" && url.pathname === "/api/wishlist") {
+        return sendJson(res, 200, { ok: true, items: storeState.wishlists[customer.customerId] || [] });
+      }
+
+      if (method === "POST" && url.pathname === "/api/wishlist") {
+        const body = await readJson(req);
+        const productId = String(body.productId || "").trim();
+        const product = storeState.products.find((p) => p.id === productId && !p.archived);
+        if (!product) return sendJson(res, 404, { ok: false, error: "PRODUCT_NOT_FOUND" });
+        const list = storeState.wishlists[customer.customerId] || (storeState.wishlists[customer.customerId] = []);
+        if (!list.some((entry) => entry.productId === productId)) {
+          list.unshift({ productId, createdAt: Date.now() });
+        }
+        return sendJson(res, 200, { ok: true, items: list });
+      }
+
+      if (method === "DELETE" && url.pathname.startsWith("/api/wishlist/")) {
+        const productId = decodeURIComponent(url.pathname.slice("/api/wishlist/".length));
+        const list = storeState.wishlists[customer.customerId] || [];
+        storeState.wishlists[customer.customerId] = list.filter((entry) => entry.productId !== productId);
+        return sendJson(res, 200, { ok: true, items: storeState.wishlists[customer.customerId] });
+      }
+
       // ---------- RFQs ----------
       if (method === "POST" && url.pathname === "/api/quotations") {
         const body = await readJson(req);
@@ -297,6 +412,7 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
           shipping: body.shipping,
           taxPercent: storeState.settings.taxPercent,
           flatShippingIrt: storeState.settings.flatShippingIrt,
+          idempotencyKey: req.headers["idempotency-key"],
         });
         return sendJson(res, result.status, result);
       }
@@ -447,8 +563,9 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
           const body = await readJson(req);
           const id = `prd_${crypto.randomBytes(5).toString("hex")}`;
           const varId = `var_${crypto.randomBytes(5).toString("hex")}`;
-          const priceIrt = Math.max(0, Math.round(Number(body.priceIrt || 0)));
-          const stock = Math.max(0, Math.floor(Number(body.stock || 0)));
+          const priceIrt = Number(body.priceIrt);
+          const stock = Number(body.stock);
+          const moq = body.moq === undefined ? 1 : Number(body.moq);
           const product = {
             id,
             sku: String(body.sku || "").trim(),
@@ -463,14 +580,17 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
             fusibleLink: Boolean(body.fusibleLink),
             featured: Boolean(body.featured),
             unitOfSale: String(body.unitOfSale || "METER"),
-            moq: Math.max(1, Math.floor(Number(body.moq || 1))),
+            moq,
             image: String(body.image || (body.fusibleLink ? "/assets/images/fuse-wire.jpg" : "/assets/images/hero-wire.jpg")),
             variantId: varId,
             priceIrt,
             stock,
             specs: body.specs && typeof body.specs === "object" ? body.specs : {},
           };
-          if (!product.sku || !product.nameFa || priceIrt <= 0) {
+          if (!product.sku || !product.nameFa ||
+              !Number.isSafeInteger(priceIrt) || priceIrt <= 0 ||
+              !Number.isSafeInteger(stock) || stock < 0 ||
+              !Number.isSafeInteger(moq) || moq <= 0) {
             return sendJson(res, 400, { ok: false, error: "INVALID_PRODUCT" });
           }
           storeState.products.unshift(product);
@@ -479,6 +599,8 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
             name: product.nameFa,
             priceIrt,
             stock,
+            moq,
+            unitOfSale: product.unitOfSale,
           });
           return sendJson(res, 201, { ok: true, product });
         }
@@ -535,8 +657,17 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
 
 if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
-  createAppServer().listen(port, () => {
+  const persistence = createPersistentState();
+  const service = persistence.createService();
+  const server = createAppServer(service, persistence.webStoreState, persistence);
+  server.on("close", () => {
+    try { persistence.save(); } catch (error) {
+      console.error("PERSISTENCE_FINAL_SAVE_FAILED:", error.message);
+    }
+  });
+  server.listen(port, () => {
     console.log(`Automotive Wire & Cable Web Storefront + Backend running at http://localhost:${port}`);
+    console.log(`Persistent store file: ${persistence.filePath}`);
   });
 }
 

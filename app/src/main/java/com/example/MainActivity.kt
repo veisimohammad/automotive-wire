@@ -55,7 +55,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -65,7 +64,6 @@ import com.example.auth.CustomerAuthBackendClient
 import com.example.auth.CustomerAuthResult
 import com.example.auth.CustomerSessionState
 import com.example.auth.DraftCheckoutInfo
-import com.example.auth.signOut
 import com.example.data.CatalogRepository
 import com.example.data.CustomerRepository
 import com.example.data.PreferencesRepository
@@ -106,9 +104,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val firebaseConfigured = com.google.firebase.FirebaseApp.getApps(this).isNotEmpty()
         setContent {
-            AppRoot()
+            if (firebaseConfigured) {
+                AppRoot()
+            } else {
+                FirebaseConfigurationRequiredScreen()
+            }
         }
+    }
+}
+
+@Composable
+private fun FirebaseConfigurationRequiredScreen() {
+    MaterialTheme {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("سرویس برنامه هنوز آماده نیست") },
+            text = {
+                Text(
+                    "پیکربندی Firebase در این نسخه موجود نیست و اتصال Backend نیز هنوز کامل نشده است. " +
+                        "برای جلوگیری از بسته‌شدن ناگهانی برنامه، اجرای بخش‌های وابسته به سرویس متوقف شده است. " +
+                        "اطلاعات ورود یا پرداخت را در این وضعیت وارد نکنید."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {}) {
+                    Text("متوجه شدم")
+                }
+            }
+        )
     }
 }
 
@@ -136,13 +161,17 @@ private sealed interface SubScreen {
 private fun AppRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var guestCart by remember { mutableStateOf<List<CartItem>>(emptyList()) }
     var draftCheckout by remember { mutableStateOf(DraftCheckoutInfo()) }
     var customerSession by remember { mutableStateOf(CustomerSessionState()) }
-    val customerAuthClient = remember { CustomerAuthBackendClient(baseUrlProvider = { "" }) }
+    val customerAuthClient = remember(context) {
+        CustomerAuthBackendClient(
+            baseUrlProvider = { BuildConfig.AUTH_BASE_URL },
+            sessionStore = com.example.auth.AndroidKeystoreSessionStore(context)
+        )
+    }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var showSignInDialog by remember { mutableStateOf(false) }
 
@@ -213,7 +242,6 @@ private fun AuthenticatedStoreApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val strings = LocalAppStrings.current
     val lang = LocalAppLang.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -817,7 +845,7 @@ private fun AuthenticatedStoreApp(
                                     onSignOut = {
                                         scope.launch { customerAuthClient.logout() }
                                         onCustomerSessionChange(CustomerSessionState())
-                                        signOut(credentialManager, scope)
+                                        Firebase.auth.signOut()
                                     }
                                 )
                             }
