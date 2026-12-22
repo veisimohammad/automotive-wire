@@ -132,16 +132,46 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
     const sessionCtx = service.validateSession(cookies.aw_session);
     const ipKey = req.socket.remoteAddress || "local";
 
-    // Persist successful state-changing API requests after their response completes.
-    // Snapshot writes are atomic and contain only password/OTP/session hashes, never raw credentials.
+    // Durably commit state-changing API requests before sending a success response.
+    // If the snapshot cannot be committed, fail the request rather than acknowledging lost data.
     if (persistence && !["GET", "HEAD", "OPTIONS"].includes(method) && url.pathname.startsWith("/api/")) {
-      res.once("finish", () => {
-        try {
-          persistence.save();
-        } catch (error) {
-          console.error("PERSISTENCE_WRITE_FAILED:", error.message);
+      let persistenceError = null;
+      let persistenceAttempted = false;
+      const originalWriteHead = res.writeHead.bind(res);
+      const originalEnd = res.end.bind(res);
+
+      res.writeHead = (statusCode, statusMessageOrHeaders, headers) => {
+        if (!persistenceAttempted) {
+          persistenceAttempted = true;
+          try {
+            persistence.save();
+          } catch (error) {
+            persistenceError = error;
+            console.error("PERSISTENCE_WRITE_FAILED:", error.message);
+          }
         }
-      });
+        if (persistenceError) {
+          statusCode = 500;
+          if (typeof statusMessageOrHeaders === "string") {
+            headers = { ...(headers || {}), "Content-Type": "application/json; charset=utf-8" };
+          } else {
+            statusMessageOrHeaders = {
+              ...(statusMessageOrHeaders || {}),
+              "Content-Type": "application/json; charset=utf-8",
+            };
+          }
+        }
+        return originalWriteHead(statusCode, statusMessageOrHeaders, headers);
+      };
+
+      res.end = (chunk, encoding, callback) => {
+        if (persistenceError) {
+          chunk = JSON.stringify({ ok: false, error: "PERSISTENCE_WRITE_FAILED" });
+          if (typeof encoding === "function") callback = encoding;
+          encoding = "utf8";
+        }
+        return originalEnd(chunk, encoding, callback);
+      };
     }
 
     try {
