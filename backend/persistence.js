@@ -56,7 +56,11 @@ function hydrateState(parsed) {
   }
   const webStoreState = createWebStoreState();
   for (const key of Object.keys(webStoreState)) {
-    if (!(key in parsed.web)) throw new Error(`STORE_DATA_CORRUPT: missing web state ${key}`);
+    // Backward-compatible defaults for additive customer data introduced after v1 snapshots.
+    if (!(key in parsed.web)) {
+      if (key === "carts" || key === "wishlists") continue;
+      throw new Error(`STORE_DATA_CORRUPT: missing web state ${key}`);
+    }
     webStoreState[key] = parsed.web[key];
   }
   return { authStore, webStoreState };
