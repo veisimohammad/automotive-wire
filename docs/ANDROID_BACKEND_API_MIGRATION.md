@@ -64,13 +64,12 @@ This document does not claim that the Android client is migrated or production-r
 
 ## Required backend work before enabling all Android features
 
-1. Cart: authenticated list/add/update/remove endpoints with server-side validation and ownership.
-2. Wishlist: authenticated list/add/remove endpoints.
-3. Customer order history: endpoint and response contract for status history.
-4. RFQ administration: admin list/detail/update routes and safe status transitions.
-5. Catalog administration: category, manufacturer, variant, vehicle, compatibility and currency CRUD; audit log reads/writes. The current single products route is not a full replacement for Firestore CRUD.
-6. Payment administration: payment/event/refund list routes and refund lifecycle. No live refund or PSP integration is implied.
-7. Contract tests: request validation, auth/role enforcement, CSRF, ownership isolation, pagination, and JSON date/number formats.
+1. Customer cart and wishlist APIs: implemented with session enforcement, per-customer isolation, CSRF protection, backend-owned prices, MOQ and stock validation. Android still needs migration to these routes.
+2. Customer order history: endpoint and response contract for status history.
+3. RFQ administration: admin list/detail/update routes and safe status transitions.
+4. Catalog administration: category, manufacturer, variant, vehicle, compatibility and currency CRUD; audit log reads/writes. The current single products route is not a full replacement for Firestore CRUD.
+5. Payment administration: payment/event/refund list routes and refund lifecycle. No live refund or PSP integration is implied.
+6. Contract tests: request validation, auth/role enforcement, CSRF, ownership isolation, pagination, and JSON date/number formats.
 
 ## Session and transport requirements
 
