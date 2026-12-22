@@ -71,7 +71,75 @@
   }
 
   function persistCart() {
+    // Customer carts belong to the backend; localStorage is guest-only.
+    if (state.customer) return;
     localStorage.setItem("aw_guest_cart", JSON.stringify(state.guestCart));
+  }
+
+  function mapServerCartItem(item) {
+    return {
+      variantId: item.variantId,
+      sku: item.sku || "",
+      nameFa: item.productNameFa || "",
+      nameEn: item.productNameEn || "",
+      priceIrt: Number(item.unitPriceIrt || 0),
+      quantity: Number(item.quantity || 1),
+      moq: Number(item.moq || 1),
+      unitOfSale: item.unitOfSale || "METER",
+      image: item.image || null,
+    };
+  }
+
+  async function loadCustomerCart() {
+    if (!state.customer) return false;
+    const res = await api("/api/cart");
+    if (!res.data || !res.data.ok) return false;
+    state.guestCart = (res.data.items || []).map(mapServerCartItem);
+    return true;
+  }
+
+  async function syncGuestCartToCustomer() {
+    if (!state.customer || state.guestCart.length === 0) {
+      return loadCustomerCart();
+    }
+    const guestItems = state.guestCart.map((item) => ({ ...item }));
+    const currentRes = await api("/api/cart");
+    if (!currentRes.data || !currentRes.data.ok) return false;
+    const current = new Map((currentRes.data.items || []).map((item) => [item.variantId, Number(item.quantity || 0)]));
+    const failed = [];
+    for (const item of guestItems) {
+      const quantity = (current.get(item.variantId) || 0) + Number(item.quantity || 1);
+      const result = await api("/api/cart", {
+        method: "POST",
+        body: { variantId: item.variantId, quantity },
+      });
+      if (result.data && result.data.ok) current.set(item.variantId, quantity);
+      else failed.push(item);
+    }
+    const loaded = await loadCustomerCart();
+    if (loaded && failed.length === 0) {
+      state.guestCart = (currentRes.data.items || []).map(mapServerCartItem);
+      await loadCustomerCart();
+      localStorage.removeItem("aw_guest_cart");
+      return true;
+    }
+    if (loaded) {
+      const serverItems = state.guestCart;
+      const failedIds = new Set(failed.map((item) => item.variantId));
+      state.guestCart = serverItems.filter((item) => !failedIds.has(item.variantId)).concat(failed);
+    }
+    return false;
+  }
+
+  async function saveCartQuantity(variantId, quantity) {
+    if (!state.customer) return { ok: false, error: "NOT_SIGNED_IN" };
+    const res = await api("/api/cart", { method: "POST", body: { variantId, quantity } });
+    return res.data || { ok: false, error: "CART_UPDATE_FAILED" };
+  }
+
+  async function removeCustomerCartItem(variantId) {
+    const res = await api("/api/cart/" + encodeURIComponent(variantId), { method: "DELETE" });
+    return !!(res.data && res.data.ok);
   }
 
   function persistDraft() {
@@ -128,6 +196,7 @@
     if (data && data.ok) {
       state.customer = data.customer;
       state.csrfToken = data.csrfToken;
+      await syncGuestCartToCustomer();
       await Promise.all([loadAccountData()]);
     } else {
       state.customer = null;
@@ -764,6 +833,7 @@
         state.customer = res.data.customer;
         state.csrfToken = res.data.csrfToken;
         root.innerHTML = "";
+        await syncGuestCartToCustomer();
         await loadAccountData();
         showToast(`${s.accountTitle}: ${state.customer.firstName}`);
         if (state.pendingAuthReturnToCheckout) {
@@ -982,13 +1052,22 @@
       };
     });
     document.querySelectorAll("[data-add-cart]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
         const p = state.products.find((x) => x.id === btn.getAttribute("data-add-cart"));
         if (!p) return;
-        const ex = state.guestCart.find((i) => i.variantId === p.variantId);
-        if (ex) ex.quantity += 1;
-        else state.guestCart.push({ variantId: p.variantId, sku: p.sku, nameFa: p.nameFa, nameEn: p.nameEn, priceIrt: p.priceIrt, quantity: p.moq || 1 });
-        persistCart();
+        const variantId = p.variantId;
+        if (!variantId) { showToast(state.lang === "FA" ? "شناسه تنوع محصول معتبر نیست." : "Product variant is unavailable."); return; }
+        const ex = state.guestCart.find((i) => i.variantId === variantId);
+        const quantity = ex ? Number(ex.quantity || 0) + 1 : Number(p.moq || 1);
+        if (state.customer) {
+          const result = await saveCartQuantity(variantId, quantity);
+          if (!result.ok) { showToast(result.error || "Cart update failed"); return; }
+          await loadCustomerCart();
+        } else {
+          if (ex) ex.quantity = quantity;
+          else state.guestCart.push({ variantId, sku: p.sku, nameFa: p.nameFa, nameEn: p.nameEn, priceIrt: p.priceIrt, quantity, moq: p.moq || 1 });
+          persistCart();
+        }
         showToast(p.nameFa);
         render();
       };
@@ -1010,15 +1089,32 @@
       el.oninput = () => { state.draftCheckout[el.getAttribute("data-k")] = el.value; persistDraft(); };
     });
     document.querySelectorAll("[data-qty-id]").forEach((el) => {
-      el.onchange = () => {
-        const item = state.guestCart.find((i) => i.variantId === el.getAttribute("data-qty-id"));
-        if (item) { item.quantity = Math.max(1, Number(el.value || 1)); persistCart(); render(); }
+      el.onchange = async () => {
+        const variantId = el.getAttribute("data-qty-id");
+        const item = state.guestCart.find((i) => i.variantId === variantId);
+        if (!item) return;
+        const quantity = Math.max(Number(item.moq || 1), Number(el.value || item.moq || 1));
+        if (state.customer) {
+          const result = await saveCartQuantity(variantId, quantity);
+          if (!result.ok) { showToast(result.error || "Cart update failed"); render(); return; }
+          await loadCustomerCart();
+        } else {
+          item.quantity = quantity;
+          persistCart();
+        }
+        render();
       };
     });
     document.querySelectorAll("[data-remove-cart]").forEach((el) => {
-      el.onclick = () => {
-        state.guestCart = state.guestCart.filter((i) => i.variantId !== el.getAttribute("data-remove-cart"));
-        persistCart();
+      el.onclick = async () => {
+        const variantId = el.getAttribute("data-remove-cart");
+        if (state.customer) {
+          if (!(await removeCustomerCartItem(variantId))) { showToast("Cart removal failed"); return; }
+          await loadCustomerCart();
+        } else {
+          state.guestCart = state.guestCart.filter((i) => i.variantId !== variantId);
+          persistCart();
+        }
         render();
       };
     });
@@ -1044,7 +1140,9 @@
     const lo = document.getElementById("btn-logout");
     if (lo) lo.onclick = async () => {
       await api("/api/auth/logout", { method: "POST" });
-      state.customer = null; state.csrfToken = null; state.orders = []; state.addresses = [];
+      state.customer = null; state.csrfToken = null; state.orders = []; state.addresses = []; state.payments = []; state.adminOverview = null;
+      // Never show the previous customer's server cart after logout.
+      state.guestCart = JSON.parse(localStorage.getItem("aw_guest_cart") || "[]");
       render();
     };
 
