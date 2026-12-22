@@ -4,6 +4,12 @@
 
 ---
 
+
+## پیکربندی ورود Android
+
+- ورود Google در رابط Android حذف شده است؛ Firebase Auth/Firestore فعلاً برای حفظ سازگاری داده‌های فعلی باقی مانده‌اند و مهاجرت کامل هویت مشتری به Backend هنوز انجام نشده است.
+- نشانی Backend برای کلاینت Android از Gradle property یا متغیر محیطی `AUTH_BASE_URL` خوانده می‌شود؛ نمونه: `./gradlew assembleDebug -PAUTH_BASE_URL=https://your-domain.example`.
+- تا زمان استقرار Backend و تنظیم نشانی HTTPS، احراز هویت Android عمداً با خطای `BACKEND_NOT_CONFIGURED` متوقف می‌شود؛ هیچ ورود آزمایشی محلی یا دور زدن احراز هویت وجود ندارد.
 ## اجرای سریع نسخه وب (Run the Website)
 
 پیش‌نیاز: **Node.js 22 یا بالاتر**. نسخه فعلی Backend برای اجرای تست‌ها از APIهای استاندارد Node.js استفاده می‌کند.
