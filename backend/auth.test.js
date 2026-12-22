@@ -304,3 +304,14 @@ test("order creation rejects invalid quantities and enforces MOQ with idempotent
   assert.equal(retry.order.orderId, created.order.orderId);
   assert.equal(store.orders.size, 1);
 });
+
+
+test("production auth refuses missing or weak OTP HMAC secrets", () => {
+  assert.throws(
+    () => new CustomerAuthService({ isProduction: true, otpSecret: "too-short" }),
+    /OTP_HMAC_SECRET_REQUIRED/
+  );
+  assert.doesNotThrow(
+    () => new CustomerAuthService({ isProduction: true, otpSecret: "a".repeat(32) })
+  );
+});
