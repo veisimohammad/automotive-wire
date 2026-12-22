@@ -166,7 +166,12 @@ private fun AppRoot() {
     var guestCart by remember { mutableStateOf<List<CartItem>>(emptyList()) }
     var draftCheckout by remember { mutableStateOf(DraftCheckoutInfo()) }
     var customerSession by remember { mutableStateOf(CustomerSessionState()) }
-    val customerAuthClient = remember { CustomerAuthBackendClient(baseUrlProvider = { BuildConfig.AUTH_BASE_URL }) }
+    val customerAuthClient = remember(context) {
+        CustomerAuthBackendClient(
+            baseUrlProvider = { BuildConfig.AUTH_BASE_URL },
+            sessionStore = com.example.auth.AndroidKeystoreSessionStore(context)
+        )
+    }
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var showSignInDialog by remember { mutableStateOf(false) }
 
