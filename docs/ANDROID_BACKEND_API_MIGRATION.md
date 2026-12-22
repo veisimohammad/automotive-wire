@@ -1,7 +1,7 @@
 # Android ↔ Backend API Migration Contract
 
-Status: migration planning baseline, based on the current `backend-foundation` branch.
-This document does not claim that the Android client is migrated or production-ready.
+Status: active migration on `backend-foundation`.
+The web signed-in cart now uses the shared backend cart API; Android remains Firebase-backed and is not yet migrated or production-ready.
 
 ## Architecture rules
 
@@ -57,14 +57,14 @@ This document does not claim that the Android client is migrated or production-r
 | `MainActivity.kt` | Firebase Auth state + Firestore construction | Auth client exists; storefront route exists | Replace Firebase entry point only after repositories are backend-backed; restore session through `GET /api/auth/me` |
 | `CustomerAuthBackend.kt` | Direct HTTP auth client | Register/login/OTP/reset/logout calls exist | Extend with session restore, profile retrieval, secure cookie persistence, and consistent CSRF handling |
 | `CatalogRepository.kt` | Firestore realtime collections and admin CRUD | Only public storefront aggregate and limited admin routes exist | Add typed DTO parsing and a backend-backed refresh/StateFlow layer; implement missing admin endpoints before enabling those controls |
-| `CustomerRepository.kt` | Firestore profile, cart, wishlist, addresses, orders, history, RFQs | Profile, addresses, RFQs, and basic orders exist; cart and wishlist APIs do not | Do not silently drop cart/wishlist functionality; add explicit backend endpoints and ownership checks |
+| `CustomerRepository.kt` | Firestore profile, cart, wishlist, addresses, orders, history, RFQs | Profile, addresses, RFQs, and basic orders exist; cart/wishlist backend APIs now exist but Android does not call them | Migrate each customer feature to backend APIs; keep Firestore code until equivalent coverage and tests exist |
 | `PaymentRepository.kt` | Firestore payment records, events, refunds, transactional checkout | Sandbox initiate/verify and customer order/payment list exist; refund and full admin payment/event feeds are absent | Rebuild around backend order + sandbox payment lifecycle; keep refund/admin features disabled until endpoints exist |
 | `Models.kt` | Firebase `Timestamp`, `DocumentId`, Firestore annotations | JSON API uses ordinary JSON timestamps and identifiers | Remove Firebase model annotations only alongside explicit DTO/date conversion tests |
 | `AppViewModel.kt` | Firestore exception handling and Firebase-backed repositories | No drop-in replacement yet | Replace Firebase-specific error handling with typed HTTP/API errors during repository migration |
 
 ## Required backend work before enabling all Android features
 
-1. Customer cart and wishlist APIs: implemented with session enforcement, per-customer isolation, CSRF protection, backend-owned prices, MOQ and stock validation. Android still needs migration to these routes.
+1. Customer cart and wishlist APIs: implemented with session enforcement, per-customer isolation, CSRF protection, backend-owned prices, MOQ and stock validation. The web signed-in cart now loads, updates, removes and merges guest cart lines through `/api/cart`; guest-only carts remain in localStorage. Android still needs migration to these routes.
 2. Customer order history: endpoint and response contract for status history.
 3. RFQ administration: admin list/detail/update routes and safe status transitions.
 4. Catalog administration: category, manufacturer, variant, vehicle, compatibility and currency CRUD; audit log reads/writes. The current single products route is not a full replacement for Firestore CRUD.
@@ -97,5 +97,6 @@ This document does not claim that the Android client is migrated or production-r
 - Real SMS delivery provider is not configured; registration/reset OTP cannot be treated as production-ready.
 - Production database is not configured. The JSON snapshot is an interim single-process persistence layer, not a production multi-instance database.
 - Real Iranian PSP is not connected; payment remains sandbox.
-- Android still uses Firebase Auth/Firestore in its app entry point and repositories.
+- Android still uses Firebase Auth/Firestore in its app entry point and repositories; the current `MainActivity` still blocks startup when Firebase is not configured. Do not remove that guard until a backend-only app entry point and backend-backed repositories are in place.
+- Web guest cart is still localStorage by design before sign-in; signed-in customer cart is backend-backed.
 - The empty catalog is intentional until real product data is supplied.
