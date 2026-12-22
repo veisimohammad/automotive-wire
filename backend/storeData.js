@@ -85,6 +85,8 @@ function createWebStoreState() {
     paymentEvents: [],
     refunds: [],
     quotations: [],
+    carts: {},
+    wishlists: {},
   };
 }
 
