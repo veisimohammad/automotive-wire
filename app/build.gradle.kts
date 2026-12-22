@@ -20,6 +20,10 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    val configuredAuthBaseUrl = providers.gradleProperty("AUTH_BASE_URL")
+      .orElse(providers.environmentVariable("AUTH_BASE_URL"))
+      .getOrElse("")
+    buildConfigField("String", "AUTH_BASE_URL", "\"${configuredAuthBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -109,9 +113,6 @@ dependencies {
   // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
-  implementation(libs.androidx.credentials)
-  implementation(libs.androidx.credentials.play.services)
-  implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
