@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { CustomerAuthService, ORDER_STATUSES } = require("./authService");
 const { createWebStoreState } = require("./storeData");
+const { createPersistentState } = require("./persistence");
 
 /**
  * Full-stack standalone Node.js server serving BOTH:
@@ -123,13 +124,25 @@ function hasForbiddenSecretKey(obj) {
   return Object.keys(obj).some((k) => forbidden.has(k));
 }
 
-function createAppServer(service = new CustomerAuthService(), storeState = createWebStoreState()) {
+function createAppServer(service = new CustomerAuthService(), storeState = createWebStoreState(), persistence = null) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
     const method = (req.method || "GET").toUpperCase();
     const cookies = parseCookies(req.headers.cookie);
     const sessionCtx = service.validateSession(cookies.aw_session);
     const ipKey = req.socket.remoteAddress || "local";
+
+    // Persist successful state-changing API requests after their response completes.
+    // Snapshot writes are atomic and contain only password/OTP/session hashes, never raw credentials.
+    if (persistence && !["GET", "HEAD", "OPTIONS"].includes(method) && url.pathname.startsWith("/api/")) {
+      res.once("finish", () => {
+        try {
+          persistence.save();
+        } catch (error) {
+          console.error("PERSISTENCE_WRITE_FAILED:", error.message);
+        }
+      });
+    }
 
     try {
       // ---------- Static Website Routes ----------
@@ -542,8 +555,17 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
 
 if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
-  createAppServer().listen(port, () => {
+  const persistence = createPersistentState();
+  const service = persistence.createService();
+  const server = createAppServer(service, persistence.webStoreState, persistence);
+  server.on("close", () => {
+    try { persistence.save(); } catch (error) {
+      console.error("PERSISTENCE_FINAL_SAVE_FAILED:", error.message);
+    }
+  });
+  server.listen(port, () => {
     console.log(`Automotive Wire & Cable Web Storefront + Backend running at http://localhost:${port}`);
+    console.log(`Persistent store file: ${persistence.filePath}`);
   });
 }
 
