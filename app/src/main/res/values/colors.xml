@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pm_primary">#FF146C78</color>
+    <color name="pm_bg_light">#FFE9EEF2</color>
+    <color name="pm_bg_dark">#FF0F1E2B</color>
+    <color name="pm_active_amber">#FFFFC45C</color>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "سیم و کابل خودرو",
+  "description": "پلتفرم بین‌المللی تجارت الکترونیک تخصصی سیم، کابل، دسته سیم، سیم فیوز و کانکتورهای خودرو با پشتیبانی دوزبانه فارسی/انگلیسی و پنل مدیریت.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,11 +1,56 @@
-<div align="center">
+# International Automotive Wires & Cables E-Commerce Platform
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+پلتفرم فروشگاه اینترنتی بین‌المللی تخصصی سیم، کابل، سیم فیوز (Fusible Link)، دسته سیم، کانکتور و لوازم الکتریکی خودرو — نسخه وب کامل (`web/` + `backend/`) همراه با سرور مستقل Node.js بدون نیاز به `npm install`.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## اجرای سریع نسخه وب (Run the Website)
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+پیش‌نیاز: فقط **Node.js 18+** (بدون نیاز به نصب پکیج خارجی).
 
-</div>
+```bash
+node backend/server.js
+```
+
+سپس در مرورگر باز کنید:
+
+```
+http://localhost:3000
+```
+
+برای اجرای تست‌های کامل بک‌اند، احراز هویت، پرداخت آزمایشی (Sandbox) و سرویس‌دهی فایل‌های وب:
+
+```bash
+node --test backend/auth.test.js backend/web.test.js
+```
+
+---
+
+## معماری و فایل‌های اصلی نسخه وب
+
+- `backend/server.js` — سرور HTTP مستقل برای سرویس‌دهی فایل‌های استاتیک `web/`، محافظت در برابر Path Traversal، هدرهای امنیتی (`X-Content-Type-Options: nosniff`) و تمام APIهای فروشگاه، احراز هویت، آدرس، RFQ، سفارش، رهگیری، پرداخت Sandbox و پنل مدیریت.
+- `backend/authService.js` — احراز هویت مشتریان با شماره موبایل تأییدشده ایران (`09xxxxxxxxx`)، هش رمز عبور با `scrypt` (آماده تعویض با Argon2id)، OTP پیامکی یک‌بارمصرف با HMAC و انقضا، محدودیت نرخ درخواست (Rate Limiting)، بازیابی رمز بدون افشای وجود حساب، ابطال نشست‌ها پس از تغییر/بازیابی رمز، کوکی‌های `HttpOnly`/`SameSite=Lax` و محافظت `CSRF`.
+- `backend/storeData.js` — ۱۹ دسته‌بندی استاندارد برق خودرو (با تفکیک کامل سیم فیوز)، تنظیمات قابل‌تغییر برند و لوگو، واحدهای نمایشی `IRT`/`USD`/`EUR`، ارائه‌دهنده پرداخت آزمایشی `sandbox_irt` و کاتالوگ اولیه کاملاً خالی (بدون محصول یا نظر ساختگی).
+- `web/index.html`, `web/styles.css`, `web/i18n.js`, `web/app.js`, `web/favicon.svg` — رابط کاربری دوزبانه (فارسی RTL پیش‌فرض با فونت محلی `Vazirmatn` و ارقام فارسی، انگلیسی LTR با `Inter` و `JetBrains Mono` برای SKU/MPN)، سبد خرید مهمان، مودال ورود/ثبت‌نام/OTP/بازیابی رمز، داشبورد مشتری، تاریخچه پرداخت و شبیه‌ساز درگاه Sandbox و پنل مدیریت.
+- `web/assets/fonts/` و `web/assets/images/` — فونت‌ها و تصاویر محلی.
+
+---
+
+## قابلیت‌های کلیدی
+
+1. **مرور آزاد مهمان و الزام احراز هویت در پرداخت**: کاربران بدون حساب کاربری مرور و جستجو (اولویت تطابق دقیق SKU/MPN) می‌کنند و به سبد خرید اضافه می‌کنند. هنگام ثبت سفارش و پرداخت، سبد خرید و اطلاعات ارسال حفظ شده و پس از ورود به پرداخت هدایت می‌شوند.
+2. **احراز هویت بدون Google Sign-In و بدون کد ملی**: صرفاً موبایل ایران + رمز عبور + OTP پیامکی.
+3. **ارز پایه تومان (IRT)**: تمام تسویه‌ها به تومان و با محاسبه مجدد قیمت، مالیات و هزینه ارسال در سمت سرور انجام می‌شوند. نمایش دلار و یورو فقط اطلاع‌رسانی است.
+4. **درگاه پرداخت آزمایشی مستقل از ارائه‌دهنده (Sandbox IRT/IRR)**: تبدیل واحد تومانی/ریالی، تأیید Idempotent برای جلوگیری از تأیید تکراری و کسر موجودی دقیقاً یک‌بار. کلیدها و اطلاعات حساس در تنظیمات و دیتابیس ذخیره نمی‌شوند و درگاه واقعی تا زمان تأیید اعتبارنامه‌ها قفل است.
+5. **رهگیری ۱۰مرحله‌ای سفارش**: `PENDING_PAYMENT`, `PAID`, `PROCESSING`, `READY_TO_SHIP`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `PAYMENT_FAILED`, `REFUND_PENDING`, `REFUNDED` همراه با تاریخچه زمانی، شرکت حمل و کد رهگیری.
+
+---
+
+## چک‌لیست استقرار در محیط عملیاتی (Production Checklist)
+
+- اجرا پشت **HTTPS** همراه با `NODE_ENV=production` (برای فعال‌شدن فلگ `Secure` کوکی‌ها).
+- تنظیم `OTP_HMAC_SECRET` قوی و منحصربه‌فرد در متغیرهای محیطی سرور.
+- اتصال آداپتور ذخیره‌سازی دائمی به **Firebase Admin SDK / Firestore** (به‌جای `InMemoryAuthStore` پیش‌فرض).
+- اتصال آداپتور ارسال پیامک (`sendOtp`) به یک ارائه‌دهنده مجاز پیامک ایران با اطلاعات دسترسی در متغیرهای محیطی.
+- در صورت نیاز به **Argon2id**، جایگزینی `hashPassword` / `verifyPassword` با ماژول `argon2`.
+- ذخیره کلیدهای درگاه بانکی واقعی (PSP) فقط در Secret Manager / متغیرهای محیطی سرور.
