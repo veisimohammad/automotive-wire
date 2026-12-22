@@ -111,6 +111,10 @@ class RateLimiter {
       return { allowed: false, remaining: 0 };
     }
     list.push(now);
+    if (!this.buckets.has(key) && this.buckets.size >= 10000) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey !== undefined) this.buckets.delete(oldestKey);
+    }
     this.buckets.set(key, list);
     return { allowed: true, remaining: maxAttempts - list.length };
   }
@@ -140,7 +144,7 @@ class CustomerAuthService {
   constructor({
     store = new InMemoryAuthStore(),
     smsAdapter = new UnconfiguredSmsAdapter(),
-    otpSecret = process.env.OTP_HMAC_SECRET || crypto.randomBytes(32).toString("hex"),
+    otpSecret = process.env.OTP_HMAC_SECRET,
     sessionTtlMs = 7 * 24 * 60 * 60 * 1000,
     otpTtlMs = 5 * 60 * 1000,
     isProduction = process.env.NODE_ENV === "production",
@@ -148,7 +152,10 @@ class CustomerAuthService {
   } = {}) {
     this.store = store;
     this.smsAdapter = smsAdapter;
-    this.otpSecret = otpSecret;
+    if (isProduction && (typeof otpSecret !== "string" || Buffer.byteLength(otpSecret, "utf8") < 32)) {
+      throw new Error("OTP_HMAC_SECRET_REQUIRED: Production requires a secret of at least 32 bytes.");
+    }
+    this.otpSecret = otpSecret || crypto.randomBytes(32).toString("hex");
     this.sessionTtlMs = sessionTtlMs;
     this.otpTtlMs = otpTtlMs;
     this.isProduction = isProduction;
