@@ -132,6 +132,7 @@ class InMemoryAuthStore {
     this.orders = new Map();
     this.orderHistory = new Map();
     this.catalogVariants = new Map();
+    this.orderIdempotency = new Map();
   }
 }
 
@@ -444,25 +445,58 @@ class CustomerAuthService {
     return { ok: true, status: 200 };
   }
 
-  createOrderForAuthenticatedCustomer({ customer, items, shipping, taxPercent = 0, flatShippingIrt = 0 }) {
+  createOrderForAuthenticatedCustomer({ customer, items, shipping, taxPercent = 0, flatShippingIrt = 0, idempotencyKey }) {
     if (!customer || !customer.mobileVerified) {
       return { ok: false, status: 401, error: "VERIFIED_ACCOUNT_REQUIRED" };
     }
-    if (!Array.isArray(items) || items.length === 0) {
-      return { ok: false, status: 400, error: "EMPTY_CART" };
+    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+      return { ok: false, status: 400, error: "INVALID_CART" };
     }
+    if (idempotencyKey !== undefined &&
+        (typeof idempotencyKey !== "string" || idempotencyKey.length < 8 || idempotencyKey.length > 128)) {
+      return { ok: false, status: 400, error: "INVALID_IDEMPOTENCY_KEY" };
+    }
+    const idempotencyMapKey = idempotencyKey ? `${customer.customerId}:${idempotencyKey}` : null;
+    if (idempotencyMapKey && this.store.orderIdempotency.has(idempotencyMapKey)) {
+      const existingOrderId = this.store.orderIdempotency.get(idempotencyMapKey);
+      const existingOrder = this.store.orders.get(existingOrderId);
+      if (existingOrder) return { ok: true, status: 200, duplicate: true, order: existingOrder };
+    }
+    if (!Number.isFinite(taxPercent) || taxPercent < 0 || taxPercent > 100 ||
+        !Number.isSafeInteger(flatShippingIrt) || flatShippingIrt < 0) {
+      return { ok: false, status: 400, error: "INVALID_ORDER_TOTALS" };
+    }
+
+    const quantities = new Map();
+    for (const item of items) {
+      if (!item || typeof item.variantId !== "string" || !item.variantId.trim()) {
+        return { ok: false, status: 400, error: "INVALID_VARIANT" };
+      }
+      const qty = item.quantity;
+      if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 1_000_000) {
+        return { ok: false, status: 400, error: "INVALID_QUANTITY" };
+      }
+      quantities.set(item.variantId, (quantities.get(item.variantId) || 0) + qty);
+    }
+
     let subtotalIrt = 0;
     const normalizedItems = [];
-    for (const item of items) {
-      const variant = this.store.catalogVariants.get(item.variantId);
-      if (!variant) return { ok: false, status: 400, error: `UNKNOWN_VARIANT:${item.variantId}` };
-      const qty = Math.max(1, Math.floor(Number(item.quantity)));
+    for (const [variantId, qty] of quantities) {
+      const variant = this.store.catalogVariants.get(variantId);
+      if (!variant) return { ok: false, status: 400, error: `UNKNOWN_VARIANT:${variantId}` };
+      const moq = Number.isSafeInteger(variant.moq) && variant.moq > 0 ? variant.moq : 1;
+      if (qty < moq) return { ok: false, status: 400, error: `MINIMUM_ORDER_QUANTITY:${variant.sku}` };
+      if (!Number.isSafeInteger(variant.stock) || variant.stock < 0 ||
+          !Number.isSafeInteger(variant.priceIrt) || variant.priceIrt <= 0) {
+        return { ok: false, status: 409, error: "INVALID_CATALOG_VARIANT" };
+      }
       if (variant.stock < qty) return { ok: false, status: 409, error: `INSUFFICIENT_STOCK:${variant.sku}` };
-      // Authoritative backend price — NEVER trust client-submitted price
       const lineTotal = variant.priceIrt * qty;
+      if (!Number.isSafeInteger(lineTotal)) return { ok: false, status: 400, error: "ORDER_AMOUNT_OVERFLOW" };
       subtotalIrt += lineTotal;
+      if (!Number.isSafeInteger(subtotalIrt)) return { ok: false, status: 400, error: "ORDER_AMOUNT_OVERFLOW" };
       normalizedItems.push({
-        variantId: item.variantId,
+        variantId,
         sku: variant.sku,
         name: variant.name,
         quantity: qty,
@@ -470,9 +504,12 @@ class CustomerAuthService {
         lineTotalIrt: lineTotal,
       });
     }
-    const taxIrt = Math.round(subtotalIrt * (Math.max(0, taxPercent) / 100));
-    const shippingIrt = Math.max(0, Math.round(flatShippingIrt));
-    const totalIrt = subtotalIrt + taxIrt + shippingIrt;
+
+    const taxIrt = Math.round(subtotalIrt * (taxPercent / 100));
+    const totalIrt = subtotalIrt + taxIrt + flatShippingIrt;
+    if (!Number.isSafeInteger(taxIrt) || !Number.isSafeInteger(totalIrt)) {
+      return { ok: false, status: 400, error: "ORDER_AMOUNT_OVERFLOW" };
+    }
     const now = this.clockMs();
     const orderId = `ord_${crypto.randomBytes(6).toString("hex")}`;
     const order = {
@@ -484,7 +521,7 @@ class CustomerAuthService {
       items: normalizedItems,
       subtotalIrt,
       taxIrt,
-      shippingIrt,
+      shippingIrt: flatShippingIrt,
       totalIrt,
       shippingAddress: shipping,
       shippingCompany: null,
@@ -507,6 +544,7 @@ class CustomerAuthService {
         createdAt: now,
       },
     ]);
+    if (idempotencyMapKey) this.store.orderIdempotency.set(idempotencyMapKey, orderId);
     return { ok: true, status: 201, order };
   }
 
