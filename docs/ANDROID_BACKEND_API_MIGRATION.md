@@ -31,6 +31,12 @@ This document does not claim that the Android client is migrated or production-r
 | GET | `/api/addresses` | Session | List current customer's addresses |
 | POST | `/api/addresses` | Session + CSRF | Save an address |
 | DELETE | `/api/addresses/:id` | Session + CSRF | Delete an address |
+| GET | `/api/cart` | Session | List current customer cart |
+| POST | `/api/cart` | Session + CSRF | Add or replace a cart variant; backend validates price, MOQ and stock |
+| DELETE | `/api/cart/:variantId` | Session + CSRF | Remove a cart variant |
+| GET | `/api/wishlist` | Session | List current customer wishlist |
+| POST | `/api/wishlist` | Session + CSRF | Add an existing active product to wishlist |
+| DELETE | `/api/wishlist/:productId` | Session + CSRF | Remove a product from wishlist |
 | POST | `/api/quotations` | Session + CSRF | Submit an RFQ |
 | GET | `/api/quotations` | Session | List current customer's RFQs; admin sees all |
 | GET | `/api/orders` | Session | List current customer's orders and payments |
