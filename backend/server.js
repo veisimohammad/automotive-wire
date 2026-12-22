@@ -297,6 +297,7 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
           shipping: body.shipping,
           taxPercent: storeState.settings.taxPercent,
           flatShippingIrt: storeState.settings.flatShippingIrt,
+          idempotencyKey: req.headers["idempotency-key"],
         });
         return sendJson(res, result.status, result);
       }
@@ -447,8 +448,9 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
           const body = await readJson(req);
           const id = `prd_${crypto.randomBytes(5).toString("hex")}`;
           const varId = `var_${crypto.randomBytes(5).toString("hex")}`;
-          const priceIrt = Math.max(0, Math.round(Number(body.priceIrt || 0)));
-          const stock = Math.max(0, Math.floor(Number(body.stock || 0)));
+          const priceIrt = Number(body.priceIrt);
+          const stock = Number(body.stock);
+          const moq = body.moq === undefined ? 1 : Number(body.moq);
           const product = {
             id,
             sku: String(body.sku || "").trim(),
@@ -463,14 +465,17 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
             fusibleLink: Boolean(body.fusibleLink),
             featured: Boolean(body.featured),
             unitOfSale: String(body.unitOfSale || "METER"),
-            moq: Math.max(1, Math.floor(Number(body.moq || 1))),
+            moq,
             image: String(body.image || (body.fusibleLink ? "/assets/images/fuse-wire.jpg" : "/assets/images/hero-wire.jpg")),
             variantId: varId,
             priceIrt,
             stock,
             specs: body.specs && typeof body.specs === "object" ? body.specs : {},
           };
-          if (!product.sku || !product.nameFa || priceIrt <= 0) {
+          if (!product.sku || !product.nameFa ||
+              !Number.isSafeInteger(priceIrt) || priceIrt <= 0 ||
+              !Number.isSafeInteger(stock) || stock < 0 ||
+              !Number.isSafeInteger(moq) || moq <= 0) {
             return sendJson(res, 400, { ok: false, error: "INVALID_PRODUCT" });
           }
           storeState.products.unshift(product);
@@ -479,6 +484,8 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
             name: product.nameFa,
             priceIrt,
             stock,
+            moq,
+            unitOfSale: product.unitOfSale,
           });
           return sendJson(res, 201, { ok: true, product });
         }
