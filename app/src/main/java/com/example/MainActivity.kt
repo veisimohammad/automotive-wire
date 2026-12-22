@@ -104,9 +104,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val firebaseConfigured = com.google.firebase.FirebaseApp.getApps(this).isNotEmpty()
         setContent {
-            AppRoot()
+            if (firebaseConfigured) {
+                AppRoot()
+            } else {
+                FirebaseConfigurationRequiredScreen()
+            }
         }
+    }
+}
+
+@Composable
+private fun FirebaseConfigurationRequiredScreen() {
+    MaterialTheme {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("سرویس برنامه هنوز آماده نیست") },
+            text = {
+                Text(
+                    "پیکربندی Firebase در این نسخه موجود نیست و اتصال Backend نیز هنوز کامل نشده است. " +
+                        "برای جلوگیری از بسته‌شدن ناگهانی برنامه، اجرای بخش‌های وابسته به سرویس متوقف شده است. " +
+                        "اطلاعات ورود یا پرداخت را در این وضعیت وارد نکنید."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {}) {
+                    Text("متوجه شدم")
+                }
+            }
+        )
     }
 }
 
