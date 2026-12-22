@@ -24,11 +24,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,15 +34,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.GoogleSignInButton
-import com.example.auth.attemptAutoSignIn
 import com.example.ui.components.BrandLogo
 import com.example.ui.components.BrandLogoVariant
 import com.example.ui.components.LanguageTogglePill
@@ -61,22 +55,8 @@ fun AuthScreen(
     onToggleLanguage: (AppLang) -> Unit,
     onAuthSuccess: () -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val lang = LocalAppLang.current
     val strings = LocalAppStrings.current
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
-    }
 
     Box(
         modifier = Modifier
@@ -174,30 +154,13 @@ fun AuthScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    if (!errorMessage.isNullOrBlank()) {
-                        Surface(
-                            color = ErrorRedSoft,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ErrorRed,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
                     Spacer(Modifier.height(4.dp))
 
-                    GoogleSignInButton(
-                        label = strings.signInWithGoogle,
-                        onAuthSuccess = {
-                            errorMessage = null
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg -> errorMessage = msg }
+                    Text(
+                        text = "ورود با شماره موبایل و رمز عبور از بخش حساب کاربری انجام می‌شود. / Sign in with your mobile number and password from Account.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
                     )
 
                     Text(
