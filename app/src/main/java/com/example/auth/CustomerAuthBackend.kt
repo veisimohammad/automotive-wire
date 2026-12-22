@@ -124,13 +124,48 @@ data class OtpChallenge(
  * all requests fail explicitly with BACKEND_NOT_CONFIGURED.
  */
 class CustomerAuthBackendClient(
-    private val baseUrlProvider: () -> String = { "" }
+    private val baseUrlProvider: () -> String = { "" },
+    private val sessionStore: SecureSessionStore? = null
 ) {
     @Volatile
-    private var sessionCookieHeader: String? = null
+    private var sessionCookieHeader: String? = sessionStore?.readCookie()
 
     @Volatile
-    private var csrfToken: String? = null
+    private var csrfToken: String? = sessionStore?.readCsrfToken()
+
+    private fun updateSessionCookie(value: String?) {
+        sessionCookieHeader = value?.takeIf { it.isNotBlank() }
+        sessionStore?.writeSession(sessionCookieHeader, csrfToken)
+    }
+
+    private fun updateCsrfToken(value: String?) {
+        csrfToken = value?.takeIf { it.isNotBlank() }
+        sessionStore?.writeSession(sessionCookieHeader, csrfToken)
+    }
+
+    fun clearLocalSession() {
+        sessionCookieHeader = null
+        csrfToken = null
+        sessionStore?.clear()
+    }
+
+    suspend fun restoreSession(): CustomerAuthResult<CustomerSessionState> {
+        return when (val result = getJson("/api/auth/me")) {
+            is CustomerAuthResult.Success -> parseSession(result.data)
+            is CustomerAuthResult.Failure -> {
+                if (result.statusCode == 401 || result.code == "UNAUTHORIZED") clearLocalSession()
+                result
+            }
+        }
+    }
+
+    suspend fun authenticatedGet(path: String): CustomerAuthResult<JSONObject> = getJson(path)
+
+    suspend fun authenticatedPost(path: String, body: JSONObject): CustomerAuthResult<JSONObject> =
+        postJson(path, body, includeCsrf = true)
+
+    suspend fun authenticatedDelete(path: String): CustomerAuthResult<JSONObject> =
+        requestJson("DELETE", path, JSONObject(), includeCsrf = true)
 
     private fun resolveBaseUrl(): String? {
         val raw = baseUrlProvider().trim().trimEnd('/')
@@ -236,8 +271,7 @@ class CustomerAuthBackendClient(
         }
         return when (val res = postJson("/api/auth/reset-password", body)) {
             is CustomerAuthResult.Success -> {
-                sessionCookieHeader = null
-                csrfToken = null
+                clearLocalSession()
                 CustomerAuthResult.Success(Unit)
             }
             is CustomerAuthResult.Failure -> res
@@ -267,8 +301,7 @@ class CustomerAuthBackendClient(
 
     suspend fun logout(): CustomerAuthResult<Unit> {
         val res = postJson("/api/auth/logout", JSONObject(), includeCsrf = true)
-        sessionCookieHeader = null
-        csrfToken = null
+        clearLocalSession()
         return when (res) {
             is CustomerAuthResult.Success -> CustomerAuthResult.Success(Unit)
             is CustomerAuthResult.Failure -> res
@@ -279,7 +312,7 @@ class CustomerAuthBackendClient(
         val c = json.optJSONObject("customer")
             ?: return CustomerAuthResult.Failure("INVALID_RESPONSE", "Missing customer payload")
         val nextCsrf = json.optString("csrfToken").takeIf { it.isNotBlank() }
-        if (nextCsrf != null) csrfToken = nextCsrf
+        if (nextCsrf != null) updateCsrfToken(nextCsrf)
         val dto = CustomerProfileDto(
             customerId = c.optString("customerId"),
             firstName = c.optString("firstName"),
@@ -302,6 +335,16 @@ class CustomerAuthBackendClient(
         path: String,
         body: JSONObject,
         includeCsrf: Boolean = false
+    ): CustomerAuthResult<JSONObject> = requestJson("POST", path, body, includeCsrf)
+
+    private suspend fun getJson(path: String): CustomerAuthResult<JSONObject> =
+        requestJson("GET", path, JSONObject(), includeCsrf = false)
+
+    private suspend fun requestJson(
+        method: String,
+        path: String,
+        body: JSONObject,
+        includeCsrf: Boolean
     ): CustomerAuthResult<JSONObject> = withContext(Dispatchers.IO) {
         val baseUrl = resolveBaseUrl()
             ?: return@withContext CustomerAuthResult.Failure(
@@ -311,24 +354,28 @@ class CustomerAuthBackendClient(
         var conn: HttpURLConnection? = null
         try {
             conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
+                requestMethod = method
                 connectTimeout = 10_000
                 readTimeout = 15_000
-                doOutput = true
+                doOutput = method != "GET"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 sessionCookieHeader?.let { setRequestProperty("Cookie", it) }
                 if (includeCsrf) {
                     csrfToken?.let { setRequestProperty("X-CSRF-Token", it) }
                 }
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            if (method != "GET") {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+            }
 
             val code = conn.responseCode
             val setCookies = conn.headerFields["Set-Cookie"]
             if (!setCookies.isNullOrEmpty()) {
                 val merged = setCookies.mapNotNull { it.substringBefore(";").takeIf { kv -> kv.contains("=") } }
-                if (merged.isNotEmpty()) {
-                    sessionCookieHeader = merged.joinToString("; ")
+                if (merged.any { it.substringAfter("=", "").isBlank() }) {
+                    updateSessionCookie(null)
+                } else if (merged.isNotEmpty()) {
+                    updateSessionCookie(merged.joinToString("; "))
                 }
             }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -339,6 +386,7 @@ class CustomerAuthBackendClient(
             } else {
                 val errCode = json.optString("error", "HTTP_$code")
                 val errMsg = json.optString("message", errCode)
+                if (code == 401) clearLocalSession()
                 CustomerAuthResult.Failure(errCode, errMsg, code)
             }
         } catch (e: Exception) {
