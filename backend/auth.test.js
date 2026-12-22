@@ -236,3 +236,71 @@ test("HTTP server enforces auth cookies and CSRF token on state-changing routes"
     server.close();
   }
 });
+
+
+test("order creation rejects invalid quantities and enforces MOQ with idempotent retries", async () => {
+  const sms = new TestSmsAdapter();
+  const store = new InMemoryAuthStore();
+  store.catalogVariants.set("var_moq", {
+    sku: "WIRE-MOQ",
+    name: "Automotive Wire",
+    priceIrt: 12500,
+    stock: 20,
+    moq: 2,
+  });
+  const svc = new CustomerAuthService({ store, smsAdapter: sms });
+  const reg = await svc.register({
+    firstName: "Nima",
+    lastName: "Test",
+    mobile: "09120001122",
+    password: "StrongPassword123!",
+  });
+  const verified = svc.verifyMobileOtp({
+    mobile: "09120001122",
+    otpRequestId: reg.otpRequestId,
+    otpCode: sms.sent[0].code,
+  });
+
+  const base = {
+    customer: verified.customer,
+    shipping: {},
+    idempotencyKey: "checkout-test-0001",
+  };
+  assert.equal(
+    svc.createOrderForAuthenticatedCustomer({
+      ...base,
+      items: [{ variantId: "var_moq", quantity: 1 }],
+    }).error,
+    "MINIMUM_ORDER_QUANTITY:WIRE-MOQ"
+  );
+  assert.equal(
+    svc.createOrderForAuthenticatedCustomer({
+      ...base,
+      items: [{ variantId: "var_moq", quantity: 1.5 }],
+    }).error,
+    "INVALID_QUANTITY"
+  );
+  assert.equal(
+    svc.createOrderForAuthenticatedCustomer({
+      ...base,
+      items: [{ variantId: "var_moq", quantity: Number.NaN }],
+    }).error,
+    "INVALID_QUANTITY"
+  );
+
+  const created = svc.createOrderForAuthenticatedCustomer({
+    ...base,
+    items: [{ variantId: "var_moq", quantity: 2 }],
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.order.totalIrt, 25000);
+
+  const retry = svc.createOrderForAuthenticatedCustomer({
+    ...base,
+    items: [{ variantId: "var_moq", quantity: 2 }],
+  });
+  assert.equal(retry.ok, true);
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.order.orderId, created.order.orderId);
+  assert.equal(store.orders.size, 1);
+});
