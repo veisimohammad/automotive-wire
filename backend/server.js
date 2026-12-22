@@ -297,6 +297,78 @@ function createAppServer(service = new CustomerAuthService(), storeState = creat
         return sendJson(res, result.status, result);
       }
 
+      // ---------- Customer Cart (server-authoritative pricing and stock) ----------
+      if (method === "GET" && url.pathname === "/api/cart") {
+        const items = storeState.carts[customer.customerId] || [];
+        return sendJson(res, 200, { ok: true, items });
+      }
+
+      if (method === "POST" && url.pathname === "/api/cart") {
+        const body = await readJson(req);
+        const variantId = String(body.variantId || "").trim();
+        const quantity = Number(body.quantity);
+        if (!variantId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000) {
+          return sendJson(res, 400, { ok: false, error: "INVALID_CART_ITEM" });
+        }
+        const product = storeState.products.find((p) => p.variantId === variantId && !p.archived);
+        const variant = service.store.catalogVariants.get(variantId);
+        if (!product || !variant) return sendJson(res, 404, { ok: false, error: "VARIANT_NOT_FOUND" });
+        const moq = Math.max(1, Number(variant.moq || product.moq || 1));
+        const stock = Math.max(0, Number(variant.stock || 0));
+        if (quantity < moq) return sendJson(res, 400, { ok: false, error: "MINIMUM_ORDER_QUANTITY", moq });
+        if (quantity > stock) return sendJson(res, 409, { ok: false, error: "INSUFFICIENT_STOCK", available: stock });
+        const list = storeState.carts[customer.customerId] || (storeState.carts[customer.customerId] = []);
+        const item = {
+          variantId,
+          productId: product.id,
+          productNameFa: product.nameFa,
+          productNameEn: product.nameEn,
+          sku: variant.sku || product.sku,
+          mpn: product.mpn || null,
+          unitOfSale: variant.unitOfSale || product.unitOfSale || "METER",
+          quantity,
+          unitPriceIrt: Number(variant.priceIrt),
+          moq,
+          image: product.image || product.imageUrl || null,
+          updatedAt: Date.now(),
+        };
+        const index = list.findIndex((entry) => entry.variantId === variantId);
+        if (index >= 0) list[index] = item;
+        else list.push({ ...item, createdAt: Date.now() });
+        return sendJson(res, 200, { ok: true, item, items: list });
+      }
+
+      if (method === "DELETE" && url.pathname.startsWith("/api/cart/")) {
+        const variantId = decodeURIComponent(url.pathname.slice("/api/cart/".length));
+        const list = storeState.carts[customer.customerId] || [];
+        storeState.carts[customer.customerId] = list.filter((entry) => entry.variantId !== variantId);
+        return sendJson(res, 200, { ok: true, items: storeState.carts[customer.customerId] });
+      }
+
+      // ---------- Customer Wishlist ----------
+      if (method === "GET" && url.pathname === "/api/wishlist") {
+        return sendJson(res, 200, { ok: true, items: storeState.wishlists[customer.customerId] || [] });
+      }
+
+      if (method === "POST" && url.pathname === "/api/wishlist") {
+        const body = await readJson(req);
+        const productId = String(body.productId || "").trim();
+        const product = storeState.products.find((p) => p.id === productId && !p.archived);
+        if (!product) return sendJson(res, 404, { ok: false, error: "PRODUCT_NOT_FOUND" });
+        const list = storeState.wishlists[customer.customerId] || (storeState.wishlists[customer.customerId] = []);
+        if (!list.some((entry) => entry.productId === productId)) {
+          list.unshift({ productId, createdAt: Date.now() });
+        }
+        return sendJson(res, 200, { ok: true, items: list });
+      }
+
+      if (method === "DELETE" && url.pathname.startsWith("/api/wishlist/")) {
+        const productId = decodeURIComponent(url.pathname.slice("/api/wishlist/".length));
+        const list = storeState.wishlists[customer.customerId] || [];
+        storeState.wishlists[customer.customerId] = list.filter((entry) => entry.productId !== productId);
+        return sendJson(res, 200, { ok: true, items: storeState.wishlists[customer.customerId] });
+      }
+
       // ---------- RFQs ----------
       if (method === "POST" && url.pathname === "/api/quotations") {
         const body = await readJson(req);
