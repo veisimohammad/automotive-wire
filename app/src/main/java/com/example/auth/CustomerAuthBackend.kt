@@ -291,8 +291,7 @@ class CustomerAuthBackendClient(
         }
         return when (val res = postJson("/api/auth/change-password", body, includeCsrf = true)) {
             is CustomerAuthResult.Success -> {
-                sessionCookieHeader = null
-                csrfToken = null
+                clearLocalSession()
                 CustomerAuthResult.Success(Unit)
             }
             is CustomerAuthResult.Failure -> res
