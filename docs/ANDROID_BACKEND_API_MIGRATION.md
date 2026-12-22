@@ -73,8 +73,9 @@ The web signed-in cart now uses the shared backend cart API; Android remains Fir
 
 ## Session and transport requirements
 
-- The existing Android auth client keeps the session cookie and CSRF token in process memory only. This is not sufficient for app restarts.
-- Implement a dedicated session store backed by Android Keystore-protected encryption (or an equivalent platform-backed secure storage design). Do not use plain DataStore/preferences for the raw cookie.
+- Android auth now supports an injected `SecureSessionStore`; `AndroidKeystoreSessionStore` encrypts the cookie and CSRF token with AES-GCM using a non-exportable Android Keystore key. SharedPreferences contains ciphertext only.
+- `CustomerAuthBackendClient` now exposes session restoration (`GET /api/auth/me`) and authenticated GET/POST/DELETE transport helpers. HTTP 401 clears the stored session.
+- The secure store is wired into `MainActivity`'s auth client, but automatic session restoration is not yet connected to app identity because the app shell and repositories still use Firebase. Do not treat this as a completed auth migration.
 - On startup, restore the cookie and call `GET /api/auth/me`; clear local session state on 401 or explicit logout.
 - The backend currently sets `HttpOnly; SameSite=Lax` cookies. Production must use HTTPS and Secure cookies.
 - Restrict configured base URLs to trusted HTTPS endpoints for production. Local cleartext endpoints must remain development-only.
@@ -83,7 +84,7 @@ The web signed-in cart now uses the shared backend cart API; Android remains Fir
 ## Safe implementation order
 
 1. Add backend contract tests and missing customer cart/wishlist/history/RFQ routes.
-2. Add a shared Android HTTP transport, JSON DTOs, typed errors, and secure session persistence.
+2. Shared Android auth transport and Keystore-encrypted session persistence: foundation implemented; app-level session restoration and repository adoption remain.
 3. Migrate public catalog reads and verify storefront renders with an empty product catalog.
 4. Migrate customer profile, addresses, cart, wishlist, RFQ and order flows.
 5. Migrate sandbox payment flow and verify idempotency/stock handling.
@@ -97,6 +98,6 @@ The web signed-in cart now uses the shared backend cart API; Android remains Fir
 - Real SMS delivery provider is not configured; registration/reset OTP cannot be treated as production-ready.
 - Production database is not configured. The JSON snapshot is an interim single-process persistence layer, not a production multi-instance database.
 - Real Iranian PSP is not connected; payment remains sandbox.
-- Android still uses Firebase Auth/Firestore in its app entry point and repositories; the current `MainActivity` still blocks startup when Firebase is not configured. Do not remove that guard until a backend-only app entry point and backend-backed repositories are in place.
+- Android still uses Firebase Auth/Firestore in its app entry point and repositories; the current `MainActivity` still blocks startup when Firebase is not configured. The new secure backend session store does not yet replace Firebase identity or repository dependencies. Do not remove that guard until a backend-only app entry point and backend-backed repositories are in place.
 - Web guest cart is still localStorage by design before sign-in; signed-in customer cart is backend-backed.
 - The empty catalog is intentional until real product data is supplied.
