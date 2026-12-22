@@ -127,6 +127,8 @@
       const serverItems = state.guestCart;
       const failedIds = new Set(failed.map((item) => item.variantId));
       state.guestCart = serverItems.filter((item) => !failedIds.has(item.variantId)).concat(failed);
+      // Retain only failed guest lines so logout/retry cannot duplicate successful merges.
+      localStorage.setItem("aw_guest_cart", JSON.stringify(failed));
     }
     return false;
   }
